@@ -5,7 +5,7 @@ import Composer from './components/Composer'
 import ComparisonView from './components/ComparisonView'
 import SingleView from './components/SingleView'
 import ModeSwitch from './components/ModeSwitch'
-import { predictSentiment, checkHealth } from './lib/api'
+import { predictSentiment, wakeBackend } from './lib/api'
 
 export default function App() {
   const [mode, setMode] = useState('comparison')   // 'comparison' | 'single'
@@ -14,12 +14,25 @@ export default function App() {
   const [result, setResult] = useState(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
-  const [backendStatus, setBackendStatus] = useState({ ok: null, models: [] })
+  const [backendStatus, setBackendStatus] = useState({ ok: null, models: [], waking: false, attempt: 0 })
 
+  // On mount: ping the HF Space immediately to trigger wake-up from sleep.
+  // Retries with backoff since cold start can take 30-60s.
   useEffect(() => {
-    checkHealth()
-      .then(d => setBackendStatus({ ok: true, models: d.available_models, device: d.device }))
-      .catch(() => setBackendStatus({ ok: false, models: [] }))
+    wakeBackend(({ attempt, maxAttempts, waking }) => {
+      setBackendStatus(s => ({ ...s, waking, attempt, maxAttempts }))
+    }).then(result => {
+      if (result.ok) {
+        setBackendStatus({
+          ok: true,
+          models: result.data.available_models,
+          device: result.data.device,
+          waking: false,
+        })
+      } else {
+        setBackendStatus({ ok: false, models: [], waking: false })
+      }
+    })
   }, [])
 
   async function handleSubmit() {
@@ -57,6 +70,28 @@ export default function App() {
           selectedModel={selectedModel}
           onModelChange={setSelectedModel}
         />
+
+        <AnimatePresence>
+          {backendStatus.waking && (
+            <motion.div
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0 }}
+              className="mt-6 glass rounded-2xl p-4 flex items-start gap-3"
+            >
+              <div className="w-5 h-5 flex-shrink-0 mt-0.5">
+                <div className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse" />
+              </div>
+              <div>
+                <p className="text-amber-400 font-medium text-sm">Waking up backend…</p>
+                <p className="text-ink-400 text-sm mt-1">
+                  The Hugging Face Space was asleep and is cold-starting.
+                  This usually takes 30-60s on the first visit.
+                </p>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         <AnimatePresence>
           {error && (
@@ -129,6 +164,14 @@ function Header({ backendStatus }) {
 
 
 function BackendIndicator({ status }) {
+  if (status.waking) {
+    return (
+      <div className="flex items-center gap-2 text-xs text-amber-400">
+        <div className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+        waking up{status.attempt ? ` (${status.attempt}/${status.maxAttempts ?? 10})` : ''}
+      </div>
+    )
+  }
   if (status.ok === null) {
     return (
       <div className="flex items-center gap-2 text-xs text-ink-500">
